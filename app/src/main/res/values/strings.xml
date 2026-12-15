@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">ArchiveExtractor</string>
+    <string name="open_archive">Buka File ZIP / RAR</string>
+    <string name="extract_archive">Ekstrak Sekarang</string>
+    <string name="placeholder_archive">Pilih file .zip atau .rar untuk melihat isi dan mengekstraknya.</string>
+    <string name="status_ready">Belum ada arsip dipilih.</string>
+</resources>
