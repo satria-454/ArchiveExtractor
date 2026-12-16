@@ -4,14 +4,19 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import android.widget.Button
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
+import androidx.documentfile.provider.DocumentFile
 import com.github.junrar.Archive
 import com.github.junrar.rarfile.FileHeader
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.util.concurrent.Executors
 import java.util.zip.ZipInputStream
 
@@ -19,16 +24,26 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var btnOpenArchive: Button
     private lateinit var btnExtractArchive: Button
+    private lateinit var btnOpenExtractedFile: Button
     private lateinit var tvArchiveInfo: TextView
     private lateinit var tvArchiveEntries: TextView
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private var selectedUri: Uri? = null
     private var selectedFileName: String = ""
+    private var extractedLocalFiles: List<File> = emptyList()
 
     private val openArchiveLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
             uri?.let { inspectArchive(it) }
+        }
+
+    private val pickTargetFolderLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri: Uri? ->
+            val archiveUri = selectedUri
+            if (treeUri != null && archiveUri != null) {
+                extractArchiveToTree(archiveUri, treeUri)
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,6 +52,7 @@ class MainActivity : AppCompatActivity() {
 
         btnOpenArchive = findViewById(R.id.btnOpenArchive)
         btnExtractArchive = findViewById(R.id.btnExtractArchive)
+        btnOpenExtractedFile = findViewById(R.id.btnOpenExtractedFile)
         tvArchiveInfo = findViewById(R.id.tvArchiveInfo)
         tvArchiveEntries = findViewById(R.id.tvArchiveEntries)
 
@@ -45,8 +61,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnExtractArchive.setOnClickListener {
-            val uri = selectedUri ?: return@setOnClickListener
-            extractArchive(uri)
+            if (selectedUri != null) {
+                pickTargetFolderLauncher.launch(null)
+            }
+        }
+
+        btnOpenExtractedFile.setOnClickListener {
+            showExtractedFileChooser()
         }
 
         if (intent?.action == Intent.ACTION_VIEW) {
@@ -63,7 +84,9 @@ class MainActivity : AppCompatActivity() {
         val name = queryFileName(uri) ?: uri.lastPathSegment ?: "arsip"
         selectedUri = uri
         selectedFileName = name
+        extractedLocalFiles = emptyList()
         btnExtractArchive.isEnabled = false
+        btnOpenExtractedFile.isEnabled = false
         tvArchiveInfo.text = "Memeriksa: $name"
         tvArchiveEntries.text = "Membaca daftar isi arsip..."
 
@@ -99,17 +122,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun extractArchive(uri: Uri) {
-        val name = selectedFileName.ifBlank { queryFileName(uri) ?: "arsip" }
+    private fun extractArchiveToTree(archiveUri: Uri, targetTreeUri: Uri) {
+        val name = selectedFileName.ifBlank { queryFileName(archiveUri) ?: "arsip" }
         val baseFolderName = name.substringBeforeLast('.', name)
-        val outDir = File(File(filesDir, "Extracted"), baseFolderName)
+        val localOutDir = File(File(filesDir, "Extracted"), baseFolderName)
 
         btnOpenArchive.isEnabled = false
         btnExtractArchive.isEnabled = false
+        btnOpenExtractedFile.isEnabled = false
         tvArchiveInfo.text = "Mengekstrak: $name..."
 
         ioExecutor.execute {
-            val tempFile = copyUriToTempFile(uri, name)
+            val tempFile = copyUriToTempFile(archiveUri, name)
             if (tempFile == null) {
                 runOnUiThread {
                     btnOpenArchive.isEnabled = true
@@ -120,17 +144,29 @@ class MainActivity : AppCompatActivity() {
             }
 
             try {
-                if (!outDir.exists()) {
-                    outDir.mkdirs()
+                if (localOutDir.exists()) {
+                    localOutDir.deleteRecursively()
                 }
-                val extractedCount = extractArchiveToDir(tempFile, name, outDir)
+                localOutDir.mkdirs()
+
+                val extractedCount = extractArchiveToLocalDir(tempFile, name, localOutDir)
+                val savedFiles = localOutDir.walkTopDown().filter { it.isFile }.toList()
+
+                val pickedRoot = DocumentFile.fromTreeUri(this, targetTreeUri)
+                val destSubFolder = pickedRoot?.createDirectory(baseFolderName) ?: pickedRoot
+                if (destSubFolder != null) {
+                    writeLocalTreeToDocumentFolder(localOutDir, destSubFolder)
+                }
+
                 runOnUiThread {
+                    extractedLocalFiles = savedFiles
                     btnOpenArchive.isEnabled = true
                     btnExtractArchive.isEnabled = true
-                    tvArchiveInfo.text = "Selesai ekstrak $extractedCount file"
-                    tvArchiveEntries.text = "Lokasi folder:\n${outDir.absolutePath}\n\n" +
-                        "Daftar file hasil ekstrak:\n" +
-                        (outDir.walkTopDown().filter { it.isFile }.map { it.relativeTo(outDir).path }.joinToString("\n"))
+                    btnOpenExtractedFile.isEnabled = savedFiles.isNotEmpty()
+                    tvArchiveInfo.text = "Selesai ekstrak $extractedCount file ke folder pilihan"
+                    tvArchiveEntries.text = "Folder tujuan berhasil dipilih.\n" +
+                        "Tekan 'Buka File Hasil Ekstrak' untuk membuka file satu per satu:\n\n" +
+                        savedFiles.joinToString("\n") { it.relativeTo(localOutDir).path }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -143,6 +179,70 @@ class MainActivity : AppCompatActivity() {
                 tempFile.delete()
             }
         }
+    }
+
+    private fun writeLocalTreeToDocumentFolder(localBase: File, targetDocDir: DocumentFile) {
+        localBase.listFiles()?.forEach { child ->
+            if (child.isDirectory) {
+                val subDoc = targetDocDir.findFile(child.name) ?: targetDocDir.createDirectory(child.name)
+                if (subDoc != null) {
+                    writeLocalTreeToDocumentFolder(child, subDoc)
+                }
+            } else if (child.isFile) {
+                val mime = guessMimeType(child.name)
+                val existing = targetDocDir.findFile(child.name)
+                if (existing != null && existing.exists()) {
+                    existing.delete()
+                }
+                val newDoc = targetDocDir.createFile(mime, child.name)
+                newDoc?.uri?.let { docUri ->
+                    contentResolver.openOutputStream(docUri)?.use { out: OutputStream ->
+                        child.inputStream().use { input ->
+                            input.copyTo(out)
+                        }
+                        out.flush()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showExtractedFileChooser() {
+        if (extractedLocalFiles.isEmpty()) return
+        val labels = extractedLocalFiles.map { it.name }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Pilih file hasil ekstrak")
+            .setItems(labels) { _, index ->
+                openLocalFileWithExternalApp(extractedLocalFiles[index])
+            }
+            .show()
+    }
+
+    private fun openLocalFileWithExternalApp(file: File) {
+        val authority = "${applicationContext.packageName}.fileprovider"
+        val contentUri = FileProvider.getUriForFile(this, authority, file)
+        val mime = guessMimeType(file.name)
+
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        try {
+            startActivity(Intent.createChooser(viewIntent, "Buka dengan"))
+        } catch (_: Exception) {
+            val fallbackIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "*/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(fallbackIntent, "Buka dengan"))
+        }
+    }
+
+    private fun guessMimeType(fileName: String): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext.isBlank()) return "*/*"
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
     }
 
     private fun listArchiveEntries(file: File, fileName: String): List<String> {
@@ -177,7 +277,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun extractArchiveToDir(file: File, fileName: String, destDir: File): Int {
+    private fun extractArchiveToLocalDir(file: File, fileName: String, destDir: File): Int {
         val lower = fileName.lowercase()
         var count = 0
 
@@ -244,7 +344,6 @@ class MainActivity : AppCompatActivity() {
             val read = input.read(sig)
             if (read < 7) return false
         }
-        // RAR4: 52 61 72 21 1A 07 00 | RAR5: 52 61 72 21 1A 07 01 00
         return sig[0] == 0x52.toByte() &&
             sig[1] == 0x61.toByte() &&
             sig[2] == 0x72.toByte() &&
