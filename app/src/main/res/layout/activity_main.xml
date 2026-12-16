@@ -13,7 +13,7 @@
         android:id="@+id/scrollViewEntries"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:layout_marginBottom="14dp"
+        android:layout_marginBottom="12dp"
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintBottom_toTopOf="@id/tvArchiveInfo"
         app:layout_constraintStart_toStartOf="parent"
@@ -32,9 +32,22 @@
         android:id="@+id/tvArchiveInfo"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="14dp"
+        android:layout_marginBottom="12dp"
         android:text="@string/status_ready"
         android:textStyle="bold"
+        app:layout_constraintBottom_toTopOf="@id/btnOpenExtractedFile"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent" />
+
+    <Button
+        android:id="@+id/btnOpenExtractedFile"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="10dp"
+        android:enabled="false"
+        android:paddingTop="12dp"
+        android:paddingBottom="12dp"
+        android:text="Buka File Hasil Ekstrak"
         app:layout_constraintBottom_toTopOf="@id/btnOpenArchive"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
