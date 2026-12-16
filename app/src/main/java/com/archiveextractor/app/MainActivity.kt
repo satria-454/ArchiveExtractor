@@ -5,8 +5,11 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
+import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.ListView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -20,17 +23,40 @@ import java.io.OutputStream
 import java.util.concurrent.Executors
 import java.util.zip.ZipInputStream
 
+data class ArchiveEntryItem(
+    val rawName: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long
+) {
+    fun displayLabel(): String {
+        val icon = if (isDirectory) "📁 " else "📄 "
+        val cleanName = rawName.trimEnd('/', '\\')
+        val sizeText = if (isDirectory) "" else "  (${formatSize(sizeBytes)})"
+        return "$icon$cleanName$sizeText"
+    }
+
+    private fun formatSize(bytes: Long): String {
+        if (bytes < 0) return "?"
+        if (bytes < 1024) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024) return String.format("%.1f KB", kb)
+        val mb = kb / 1024.0
+        return String.format("%.1f MB", mb)
+    }
+}
+
 class MainActivity : AppCompatActivity() {
 
     private lateinit var btnOpenArchive: Button
     private lateinit var btnExtractArchive: Button
     private lateinit var btnOpenExtractedFile: Button
     private lateinit var tvArchiveInfo: TextView
-    private lateinit var tvArchiveEntries: TextView
+    private lateinit var lvArchiveEntries: ListView
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private var selectedUri: Uri? = null
     private var selectedFileName: String = ""
+    private var currentEntries: List<ArchiveEntryItem> = emptyList()
     private var extractedLocalFiles: List<File> = emptyList()
 
     private val openArchiveLauncher =
@@ -54,7 +80,7 @@ class MainActivity : AppCompatActivity() {
         btnExtractArchive = findViewById(R.id.btnExtractArchive)
         btnOpenExtractedFile = findViewById(R.id.btnOpenExtractedFile)
         tvArchiveInfo = findViewById(R.id.tvArchiveInfo)
-        tvArchiveEntries = findViewById(R.id.tvArchiveEntries)
+        lvArchiveEntries = findViewById(R.id.lvArchiveEntries)
 
         btnOpenArchive.setOnClickListener {
             openArchiveLauncher.launch(arrayOf("*/*"))
@@ -70,6 +96,17 @@ class MainActivity : AppCompatActivity() {
             showExtractedFileChooser()
         }
 
+        lvArchiveEntries.setOnItemClickListener { _, _, position, _ ->
+            if (position in currentEntries.indices) {
+                val item = currentEntries[position]
+                if (item.isDirectory) {
+                    Toast.makeText(this, "Ini adalah folder: ${item.rawName}", Toast.LENGTH_SHORT).show()
+                } else {
+                    extractSingleEntryAndOpen(item)
+                }
+            }
+        }
+
         if (intent?.action == Intent.ACTION_VIEW) {
             intent.data?.let { inspectArchive(it) }
         }
@@ -80,22 +117,31 @@ class MainActivity : AppCompatActivity() {
         ioExecutor.shutdown()
     }
 
+    private fun setEntryList(labels: List<String>) {
+        lvArchiveEntries.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_list_item_1,
+            labels
+        )
+    }
+
     private fun inspectArchive(uri: Uri) {
         val name = queryFileName(uri) ?: uri.lastPathSegment ?: "arsip"
         selectedUri = uri
         selectedFileName = name
+        currentEntries = emptyList()
         extractedLocalFiles = emptyList()
         btnExtractArchive.isEnabled = false
         btnOpenExtractedFile.isEnabled = false
         tvArchiveInfo.text = "Memeriksa: $name"
-        tvArchiveEntries.text = "Membaca daftar isi arsip..."
+        setEntryList(listOf("Membaca daftar isi arsip..."))
 
         ioExecutor.execute {
             val tempFile = copyUriToTempFile(uri, name)
             if (tempFile == null) {
                 runOnUiThread {
                     tvArchiveInfo.text = "Gagal membaca file: $name"
-                    tvArchiveEntries.text = "Tidak dapat membuka stream file arsip."
+                    setEntryList(listOf("Tidak dapat membuka stream file arsip."))
                 }
                 return@execute
             }
@@ -103,23 +149,108 @@ class MainActivity : AppCompatActivity() {
             try {
                 val entries = listArchiveEntries(tempFile, name)
                 runOnUiThread {
+                    currentEntries = entries
                     btnExtractArchive.isEnabled = true
-                    tvArchiveInfo.text = "File: $name (${entries.size} item)"
-                    tvArchiveEntries.text = if (entries.isEmpty()) {
-                        "(Arsip kosong)"
+                    tvArchiveInfo.text = "File: $name (${entries.size} item) — ketuk file untuk membuka"
+                    if (entries.isEmpty()) {
+                        setEntryList(listOf("(Arsip kosong)"))
                     } else {
-                        entries.joinToString("\n")
+                        setEntryList(entries.map { it.displayLabel() })
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     tvArchiveInfo.text = "Gagal membaca format: $name"
-                    tvArchiveEntries.text = "Error: ${e.message ?: "Format tidak didukung atau rusak"}"
+                    setEntryList(listOf("Error: ${e.message ?: "Format tidak didukung atau rusak"}"))
                 }
             } finally {
                 tempFile.delete()
             }
         }
+    }
+
+    private fun extractSingleEntryAndOpen(targetEntry: ArchiveEntryItem) {
+        val archiveUri = selectedUri ?: return
+        val name = selectedFileName.ifBlank { queryFileName(archiveUri) ?: "arsip" }
+        val baseFolderName = name.substringBeforeLast('.', name)
+        val previewDir = File(File(cacheDir, "PreviewExtracted"), baseFolderName)
+
+        Toast.makeText(this, "Menyiapkan ${targetEntry.rawName.substringAfterLast('/')}...", Toast.LENGTH_SHORT).show()
+
+        ioExecutor.execute {
+            val tempArchive = copyUriToTempFile(archiveUri, name) ?: return@execute
+            try {
+                previewDir.mkdirs()
+                val extractedFile = extractSingleFromArchive(tempArchive, name, targetEntry.rawName, previewDir)
+                if (extractedFile != null && extractedFile.exists()) {
+                    runOnUiThread {
+                        openLocalFileWithExternalApp(extractedFile)
+                    }
+                } else {
+                    runOnUiThread {
+                        Toast.makeText(this, "File tidak ditemukan di dalam arsip", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Gagal membuka file: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                tempArchive.delete()
+            }
+        }
+    }
+
+    private fun extractSingleFromArchive(
+        archiveFile: File,
+        archiveName: String,
+        targetRawName: String,
+        outRoot: File
+    ): File? {
+        val normalizedTarget = targetRawName.replace('\\', '/').trimStart('/')
+        val lower = archiveName.lowercase()
+
+        if (lower.endsWith(".rar") || isRarSignature(archiveFile)) {
+            Archive(archiveFile).use { archive ->
+                var header: FileHeader? = archive.nextFileHeader()
+                while (header != null) {
+                    val normalized = header.fileName.replace('\\', '/').trimStart('/')
+                    if (!header.isDirectory && normalized == normalizedTarget) {
+                        val outFile = resolveSafeTarget(outRoot, normalized)
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            archive.extractFile(header, fos)
+                        }
+                        return outFile
+                    }
+                    header = archive.nextFileHeader()
+                }
+            }
+        } else {
+            ZipInputStream(archiveFile.inputStream().buffered()).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val normalized = entry.name.replace('\\', '/').trimStart('/')
+                    if (!entry.isDirectory && normalized == normalizedTarget) {
+                        val outFile = resolveSafeTarget(outRoot, normalized)
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            val buffer = ByteArray(8192)
+                            var read = zis.read(buffer)
+                            while (read != -1) {
+                                fos.write(buffer, 0, read)
+                                read = zis.read(buffer)
+                            }
+                            fos.flush()
+                        }
+                        return outFile
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+        }
+        return null
     }
 
     private fun extractArchiveToTree(archiveUri: Uri, targetTreeUri: Uri) {
@@ -164,16 +295,18 @@ class MainActivity : AppCompatActivity() {
                     btnExtractArchive.isEnabled = true
                     btnOpenExtractedFile.isEnabled = savedFiles.isNotEmpty()
                     tvArchiveInfo.text = "Selesai ekstrak $extractedCount file ke folder pilihan"
-                    tvArchiveEntries.text = "Folder tujuan berhasil dipilih.\n" +
-                        "Tekan 'Buka File Hasil Ekstrak' untuk membuka file satu per satu:\n\n" +
-                        savedFiles.joinToString("\n") { it.relativeTo(localOutDir).path }
+                    Toast.makeText(
+                        this,
+                        "Terekstrak ke folder pilihan ($extractedCount file)",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     btnOpenArchive.isEnabled = true
                     btnExtractArchive.isEnabled = true
                     tvArchiveInfo.text = "Gagal mengekstrak: $name"
-                    tvArchiveEntries.text = "Error: ${e.message ?: "Terjadi kesalahan saat ekstraksi"}"
+                    setEntryList(listOf("Error: ${e.message ?: "Terjadi kesalahan saat ekstraksi"}"))
                 }
             } finally {
                 tempFile.delete()
@@ -245,34 +378,44 @@ class MainActivity : AppCompatActivity() {
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
     }
 
-    private fun listArchiveEntries(file: File, fileName: String): List<String> {
+    private fun listArchiveEntries(file: File, fileName: String): List<ArchiveEntryItem> {
         val lower = fileName.lowercase()
         return when {
             lower.endsWith(".rar") || isRarSignature(file) -> {
-                val names = mutableListOf<String>()
+                val items = mutableListOf<ArchiveEntryItem>()
                 Archive(file).use { archive ->
                     var header: FileHeader? = archive.nextFileHeader()
                     while (header != null) {
                         val entryName = header.fileName.replace('\\', '/')
-                        val suffix = if (header.isDirectory) "/" else " (${header.fullUnpackSize} B)"
-                        names.add("$entryName$suffix")
+                        items.add(
+                            ArchiveEntryItem(
+                                rawName = entryName,
+                                isDirectory = header.isDirectory,
+                                sizeBytes = header.fullUnpackSize
+                            )
+                        )
                         header = archive.nextFileHeader()
                     }
                 }
-                names
+                items
             }
             else -> {
-                val names = mutableListOf<String>()
+                val items = mutableListOf<ArchiveEntryItem>()
                 ZipInputStream(file.inputStream().buffered()).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
-                        val suffix = if (entry.isDirectory) "" else " (${entry.size.coerceAtLeast(0)} B)"
-                        names.add("${entry.name}$suffix")
+                        items.add(
+                            ArchiveEntryItem(
+                                rawName = entry.name,
+                                isDirectory = entry.isDirectory,
+                                sizeBytes = entry.size
+                            )
+                        )
                         zis.closeEntry()
                         entry = zis.nextEntry
                     }
                 }
-                names
+                items
             }
         }
     }
