@@ -14,11 +14,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 17 with Gradle cache
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
+          cache: 'gradle'
 
       - name: Create local.properties if SDK exists
         run: |
@@ -41,13 +42,24 @@ jobs:
             chmod +x gradlew
           fi
 
-      - name: Build APK
+      - name: Build APK (with retry on rate limit)
         run: |
-          if [ -x ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
-            ./gradlew assembleDebug
-          else
-            gradle assembleDebug
+          CMD="./gradlew assembleDebug --max-workers=2 --no-daemon"
+          if [ ! -x ./gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            CMD="gradle assembleDebug --max-workers=2 --no-daemon"
           fi
+
+          for attempt in 1 2 3; do
+            echo "Build attempt $attempt..."
+            if eval "$CMD"; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Menunggu 20 detik sebelum mencoba ulang..."
+              sleep 20
+            fi
+          done
+          exit 1
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
