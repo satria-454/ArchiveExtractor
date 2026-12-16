@@ -27,23 +27,7 @@ data class ArchiveEntryItem(
     val rawName: String,
     val isDirectory: Boolean,
     val sizeBytes: Long
-) {
-    fun displayLabel(): String {
-        val icon = if (isDirectory) "📁 " else "📄 "
-        val cleanName = rawName.trimEnd('/', '\\')
-        val sizeText = if (isDirectory) "" else "  (${formatSize(sizeBytes)})"
-        return "$icon$cleanName$sizeText"
-    }
-
-    private fun formatSize(bytes: Long): String {
-        if (bytes < 0) return "?"
-        if (bytes < 1024) return "$bytes B"
-        val kb = bytes / 1024.0
-        if (kb < 1024) return String.format("%.1f KB", kb)
-        val mb = kb / 1024.0
-        return String.format("%.1f MB", mb)
-    }
-}
+)
 
 class MainActivity : AppCompatActivity() {
 
@@ -56,7 +40,9 @@ class MainActivity : AppCompatActivity() {
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private var selectedUri: Uri? = null
     private var selectedFileName: String = ""
-    private var currentEntries: List<ArchiveEntryItem> = emptyList()
+    private var allArchiveEntries: List<ArchiveEntryItem> = emptyList()
+    private var visibleEntries: List<ArchiveEntryItem> = emptyList()
+    private var currentPrefix: String = ""
     private var extractedLocalFiles: List<File> = emptyList()
 
     private val openArchiveLauncher =
@@ -97,11 +83,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         lvArchiveEntries.setOnItemClickListener { _, _, position, _ ->
-            if (position in currentEntries.indices) {
-                val item = currentEntries[position]
-                if (item.isDirectory) {
-                    Toast.makeText(this, "Ini adalah folder: ${item.rawName}", Toast.LENGTH_SHORT).show()
-                } else {
+            if (position !in visibleEntries.indices) return@setOnItemClickListener
+            val item = visibleEntries[position]
+            when {
+                item.rawName == UP_FOLDER_TOKEN -> {
+                    currentPrefix = parentPrefix(currentPrefix)
+                    refreshVisibleEntries()
+                }
+                item.isDirectory -> {
+                    val normalizedDir = item.rawName.trimEnd('/', '\\') + "/"
+                    currentPrefix = normalizedDir
+                    refreshVisibleEntries()
+                }
+                else -> {
                     extractSingleEntryAndOpen(item)
                 }
             }
@@ -129,7 +123,9 @@ class MainActivity : AppCompatActivity() {
         val name = queryFileName(uri) ?: uri.lastPathSegment ?: "arsip"
         selectedUri = uri
         selectedFileName = name
-        currentEntries = emptyList()
+        allArchiveEntries = emptyList()
+        visibleEntries = emptyList()
+        currentPrefix = ""
         extractedLocalFiles = emptyList()
         btnExtractArchive.isEnabled = false
         btnOpenExtractedFile.isEnabled = false
@@ -149,14 +145,9 @@ class MainActivity : AppCompatActivity() {
             try {
                 val entries = listArchiveEntries(tempFile, name)
                 runOnUiThread {
-                    currentEntries = entries
+                    allArchiveEntries = entries
                     btnExtractArchive.isEnabled = true
-                    tvArchiveInfo.text = "File: $name (${entries.size} item) — ketuk file untuk membuka"
-                    if (entries.isEmpty()) {
-                        setEntryList(listOf("(Arsip kosong)"))
-                    } else {
-                        setEntryList(entries.map { it.displayLabel() })
-                    }
+                    refreshVisibleEntries()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -169,13 +160,123 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshVisibleEntries() {
+        val list = mutableListOf<ArchiveEntryItem>()
+        if (currentPrefix.isNotEmpty()) {
+            list.add(
+                ArchiveEntryItem(
+                    rawName = UP_FOLDER_TOKEN,
+                    isDirectory = true,
+                    sizeBytes = -1L
+                )
+            )
+        }
+
+        val childFolders = linkedSetOf<String>()
+        val folderSizes = linkedMapOf<String, Long>()
+        val childFiles = mutableListOf<ArchiveEntryItem>()
+
+        for (entry in allArchiveEntries) {
+            val normalized = entry.rawName.replace('\\', '/').trimStart('/')
+            if (normalized.isEmpty()) continue
+
+            if (currentPrefix.isNotEmpty()) {
+                if (!normalized.startsWith(currentPrefix) || normalized == currentPrefix) continue
+            }
+
+            val relative = if (currentPrefix.isNotEmpty()) {
+                normalized.removePrefix(currentPrefix)
+            } else {
+                normalized
+            }
+
+            if (relative.isEmpty()) continue
+
+            val slashIndex = relative.indexOf('/')
+            if (slashIndex >= 0) {
+                val folderName = relative.substring(0, slashIndex)
+                val fullFolderPath = "$currentPrefix$folderName/"
+                childFolders.add(fullFolderPath)
+                if (!entry.isDirectory && entry.sizeBytes >= 0) {
+                    folderSizes[fullFolderPath] = (folderSizes[fullFolderPath] ?: 0L) + entry.sizeBytes
+                }
+            } else if (entry.isDirectory) {
+                val folderName = relative.trimEnd('/')
+                if (folderName.isNotEmpty()) {
+                    childFolders.add("$currentPrefix$folderName/")
+                }
+            } else {
+                childFiles.add(
+                    ArchiveEntryItem(
+                        rawName = normalized,
+                        isDirectory = false,
+                        sizeBytes = entry.sizeBytes
+                    )
+                )
+            }
+        }
+
+        for (folderPath in childFolders) {
+            list.add(
+                ArchiveEntryItem(
+                    rawName = folderPath,
+                    isDirectory = true,
+                    sizeBytes = folderSizes[folderPath] ?: -1L
+                )
+            )
+        }
+        list.addAll(childFiles)
+
+        visibleEntries = list
+        val folderLabel = if (currentPrefix.isEmpty()) "/" else "/$currentPrefix"
+        val itemCount = childFolders.size + childFiles.size
+        tvArchiveInfo.text = "File: $selectedFileName | Folder: $folderLabel ($itemCount item)"
+
+        if (list.isEmpty()) {
+            setEntryList(listOf("(Folder kosong)"))
+        } else {
+            setEntryList(
+                list.map { item ->
+                    if (item.rawName == UP_FOLDER_TOKEN) {
+                        "⬆️ .. (Kembali ke folder atas)"
+                    } else if (item.isDirectory) {
+                        val folderTitle = item.rawName.trimEnd('/').substringAfterLast('/')
+                        "📁 $folderTitle/"
+                    } else {
+                        val fileTitle = item.rawName.substringAfterLast('/')
+                        val sizeText = if (item.sizeBytes >= 0) "  (${formatBytes(item.sizeBytes)})" else ""
+                        "📄 $fileTitle$sizeText"
+                    }
+                }
+            )
+        }
+    }
+
+    private fun parentPrefix(prefix: String): String {
+        val trimmed = prefix.trimEnd('/')
+        val lastSlash = trimmed.lastIndexOf('/')
+        return if (lastSlash < 0) "" else trimmed.substring(0, lastSlash + 1)
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        if (bytes < 1024) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024) return String.format("%.1f KB", kb)
+        val mb = kb / 1024.0
+        return String.format("%.1f MB", mb)
+    }
+
     private fun extractSingleEntryAndOpen(targetEntry: ArchiveEntryItem) {
         val archiveUri = selectedUri ?: return
         val name = selectedFileName.ifBlank { queryFileName(archiveUri) ?: "arsip" }
         val baseFolderName = name.substringBeforeLast('.', name)
         val previewDir = File(File(cacheDir, "PreviewExtracted"), baseFolderName)
 
-        Toast.makeText(this, "Menyiapkan ${targetEntry.rawName.substringAfterLast('/')}...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(
+            this,
+            "Menyiapkan ${targetEntry.rawName.substringAfterLast('/')}...",
+            Toast.LENGTH_SHORT
+        ).show()
 
         ioExecutor.execute {
             val tempArchive = copyUriToTempFile(archiveUri, name) ?: return@execute
@@ -525,5 +626,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return null
+    }
+
+    companion object {
+        private const val UP_FOLDER_TOKEN = "__UP_FOLDER__"
     }
 }
