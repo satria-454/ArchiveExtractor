@@ -64,5 +64,6 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ArchiveExtractor.apk
-          path: app/build/outputs/apk/debug/ArchiveExtractor.apk
+          name: ArchiveExtractor-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
