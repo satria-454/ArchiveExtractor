@@ -7,43 +7,32 @@
 ##############################################################################
 
 APP_HOME=$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd -P)
-APP_BASE_NAME=${0##*/}
-DEFAULT_JVM_OPTS='"-Xmx64m" "-Xms64m"'
-
-EXECUTABLE=gradle
-
-warn () {
-    echo "$*"
-} >&2
-
-die () {
-    echo
-    echo "$*"
-    echo
-    exit 1
-} >&2
+DEFAULT_JVM_OPTS="-Xmx1536m -Xms256m"
 
 if [ -n "$JAVA_HOME" ] ; then
     case "$JAVA_HOME" in
         *\ * )
-            die "ERROR: JAVA_HOME is set to an invalid directory: $JAVA_HOME"
+            echo "ERROR: JAVA_HOME is set to an invalid directory: $JAVA_HOME" >&2
+            exit 1
             ;;
     esac
     if [ -x "$JAVA_HOME/jre/sh/java" ] ; then
-        JAVACMD=$JAVA_HOME/jre/sh/java
+        JAVACMD="$JAVA_HOME/jre/sh/java"
     else
-        JAVACMD=$JAVA_HOME/bin/java
+        JAVACMD="$JAVA_HOME/bin/java"
     fi
     if [ ! -x "$JAVACMD" ] ; then
-        die "ERROR: JAVA_HOME is set to an invalid directory: $JAVA_HOME"
+        echo "ERROR: JAVA_HOME is set to an invalid directory: $JAVA_HOME" >&2
+        exit 1
     fi
 else
-    JAVACMD=java
+    JAVACMD="java"
     if ! command -v "$JAVACMD" >/dev/null 2>&1 ; then
-        die "ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH."
+        echo "ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH." >&2
+        exit 1
     fi
 fi
 
-CLASSPATH=$APP_HOME/gradle/wrapper/gradle-wrapper.jar
+CLASSPATH="$APP_HOME/gradle/wrapper/gradle-wrapper.jar"
 
 exec "$JAVACMD" $DEFAULT_JVM_OPTS -classpath "$CLASSPATH" org.gradle.wrapper.GradleWrapperMain "$@"
